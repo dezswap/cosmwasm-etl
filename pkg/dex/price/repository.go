@@ -235,12 +235,21 @@ func (r *srcRepoImpl) Liquidity(ctx context.Context, height uint64, token string
 		Liquidity1 string
 	}
 
+	// limit 1, not max() under group by, which reads the pair's whole history below height
+	query := `
+select p.asset0, lh.liquidity0, p.asset1, lh.liquidity1
+from pair p
+	cross join lateral (
+		select liquidity0, liquidity1
+		from lp_history
+		where chain_id = p.chain_id and pair_id = p.id and height <= ?
+		order by height desc
+		limit 1) lh
+where p.chain_id = ?
+	and ((p.asset0 = ? and p.asset1 = ?) or (p.asset0 = ? and p.asset1 = ?))
+`
 	var res result
-	tx := r.conn(ctx).Model(schemas.LpHistory{}).Joins(
-		"join (select p.id pair_id, p.asset0, p.asset1, max(lh.height) height from lp_history lh join pair p on p.id = lh.pair_id "+
-			"where lh.chain_id = ? and lh.height <= ? and ((p.asset0 = ? and p.asset1 = ?) or (p.asset0 = ? and p.asset1 = ?)) group by p.id) t "+
-			"on lp_history.height = t.height and lp_history.pair_id = t.pair_id",
-		r.chainId, height, token, priceToken, priceToken, token).Select("asset0, liquidity0, asset1, liquidity1").Find(&res)
+	tx := r.conn(ctx).Raw(query, height, r.chainId, token, priceToken, priceToken, token).Find(&res)
 	if tx.Error != nil {
 		return "", "", errors.Wrap(tx.Error, "srcRepoImpl.Liquidity")
 	}
